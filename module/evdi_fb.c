@@ -19,12 +19,6 @@
 #endif
 #include <drm/drm_crtc.h>
 #include <drm/drm_crtc_helper.h>
-#ifdef EVDI_HAVE_CLIENTS_DRM_FBDEV_HELPER_H
-#include <drm/clients/drm_fbdev_helper.h>
-#endif
-#ifdef EVDI_HAVE_DRM_FB_HELPER_H
-#include <drm/drm_fb_helper.h>
-#endif
 #include <drm/drm_atomic.h>
 #include <drm/drm_print.h>
 #ifdef EVDI_HAVE_ATOMIC_DIRTYFB
@@ -32,14 +26,6 @@
 #endif
 #include "evdi_drm_drv.h"
 
-
-struct evdi_fbdev {
-	struct drm_fb_helper helper;
-	struct evdi_framebuffer efb;
-	struct list_head fbdev_list;
-	const struct fb_ops *fb_ops;
-	int fb_count;
-};
 
 struct drm_clip_rect evdi_framebuffer_sanitize_rect(
 				const struct evdi_framebuffer *fb,
