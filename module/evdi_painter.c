@@ -1203,20 +1203,13 @@ int evdi_painter_grabpix_ioctl(struct drm_device *drm_dev, void *data,
 	vblank = painter->vblank;
 	painter->vblank = NULL;
 
-
 	painter_unlock(painter);
 
-	if (!efb->obj->vmapping) {
-		if (evdi_gem_vmap(efb->obj) == -ENOMEM) {
-			EVDI_ERROR("Failed to map scanout buffer\n");
-			err = -EFAULT;
-			goto err_fb;
-		}
-		if (!efb->obj->vmapping) {
-			EVDI_ERROR("Inexistent vmapping\n");
-			err = -EFAULT;
-			goto err_fb;
-		}
+	err = evdi_gem_ensure_vmap(efb->obj);
+	if (err) {
+		EVDI_ERROR("Failed to map scanout buffer\n");
+		err = -EFAULT;
+		goto err_fb;
 	}
 
 	if ((unsigned int)cmd->buf_width != efb->base.width ||
@@ -1355,10 +1348,9 @@ static int evdi_painter_debugfs_measure_copy_fb(void *data, u64 val)
 	ktime_t copy_start_time = 0;
 	ktime_t copy_end_time = 0;
 	uint32_t copy_time = 0;
-
+	int ret = 0;
 
 	fb = drm_framebuffer_lookup(painter->drm_device, painter->drm_filp, val);
-
 	if (!fb) {
 		EVDI_ERROR("Failed to lookup fb %llu\n", val);
 		return 0;
@@ -1368,26 +1360,32 @@ static int evdi_painter_debugfs_measure_copy_fb(void *data, u64 val)
 	dst_buf_size = fb->obj[0]->size;
 	dst_mapping.vaddr = vmalloc(dst_buf_size);
 
-	if (evdi_gem_vmap(efb->obj) == -ENOMEM || !efb->obj->vmapping) {
-		EVDI_ERROR("Failed to map buffer\n");
-		goto put_fb;
+	if (!dst_mapping.vaddr) {
+		EVDI_ERROR("Failed to allocate buffer\n");
+		goto out;
 	}
 
-	drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE);
+	if (evdi_gem_ensure_vmap(efb->obj)) {
+		EVDI_ERROR("Failed to map buffer\n");
+		goto out;
+	}
+
+	ret = drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE);
+	if (ret) {
+		EVDI_ERROR("Failed to begin CPU access\n");
+		goto out;
+	}
+
 	copy_start_time = ktime_get();
-
 	memcpy(dst_mapping.vaddr, efb->obj->vmapping, dst_buf_size);
-
 	copy_end_time = ktime_get();
 	drm_gem_fb_end_cpu_access(fb, DMA_FROM_DEVICE);
 
-	evdi_gem_vunmap(efb->obj);
-	vfree(dst_mapping.vaddr);
 	copy_time = ktime_to_ms(copy_end_time - copy_start_time);
-
 	EVDI_DEBUG("debugfs: measure_copy_fb %llu takes %u [ms]\n", val, copy_time);
-put_fb:
 
+out:
+	vfree(dst_mapping.vaddr);
 	drm_framebuffer_put(fb);
 	return copy_time;
 }

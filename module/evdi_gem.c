@@ -119,6 +119,7 @@ struct evdi_gem_object *evdi_gem_alloc_object(struct drm_device *dev,
 	obj->allow_sw_cursor_rect_updates = false;
 
 	mutex_init(&obj->pages_lock);
+	mutex_init(&obj->vmapping_lock);
 
 	return obj;
 }
@@ -141,6 +142,8 @@ evdi_gem_create(struct drm_file *file,
 	ret = drm_gem_handle_create(file, &obj->base, &handle);
 	if (ret) {
 		drm_gem_object_release(&obj->base);
+		mutex_destroy(&obj->pages_lock);
+		mutex_destroy(&obj->vmapping_lock);
 		kfree(obj);
 		return ret;
 	}
@@ -290,7 +293,7 @@ static int evdi_pin_pages(struct evdi_gem_object *obj)
 static void evdi_unpin_pages(struct evdi_gem_object *obj)
 {
 	mutex_lock(&obj->pages_lock);
-	if (--obj->pages_pin_count == 0)
+	if (--obj->pages_pin_count == 0 && !obj->base.import_attach)
 		evdi_gem_put_pages(obj);
 	mutex_unlock(&obj->pages_lock);
 }
@@ -366,10 +369,14 @@ static void evdi_dma_buf_vunmap_unlocked(struct dma_buf *dmabuf, struct iosys_ma
 }
 #endif
 
-int evdi_gem_vmap(struct evdi_gem_object *obj)
+int evdi_gem_ensure_vmap(struct evdi_gem_object *obj)
 {
 	int page_count = DIV_ROUND_UP(obj->base.size, PAGE_SIZE);
-	int ret;
+	int ret = 0;
+
+	mutex_lock(&obj->vmapping_lock);
+	if (obj->vmapping)
+		goto unlock;
 
 	if (evdi_drm_gem_object_use_import_attach(&obj->base)) {
 #ifdef EVDI_HAVE_IOSYS_MAP
@@ -384,29 +391,40 @@ int evdi_gem_vmap(struct evdi_gem_object *obj)
 # else
 		ret = dma_buf_vmap(obj->base.import_attach->dmabuf, &map);
 # endif
-		if (ret)
-			return -ENOMEM;
+
+		if (ret) {
+			ret = -ENOMEM;
+			goto unlock;
+		}
+
 		obj->vmapping = map.vaddr;
 		obj->vmap_is_iomem = map.is_iomem;
 #else
 		obj->vmapping = dma_buf_vmap(obj->base.import_attach->dmabuf);
-		if (!obj->vmapping)
-			return -ENOMEM;
+		if (!obj->vmapping) {
+			ret = -ENOMEM;
+			goto unlock;
+		}
 #endif
-		return 0;
+	} else {
+		ret = evdi_pin_pages(obj);
+		if (ret)
+			goto unlock;
+
+		obj->vmapping = vmap(obj->pages, page_count, 0, PAGE_KERNEL);
+		if (!obj->vmapping) {
+			evdi_unpin_pages(obj);
+			ret = -ENOMEM;
+			goto unlock;
+		}
 	}
 
-	ret = evdi_pin_pages(obj);
-	if (ret)
-		return ret;
-
-	obj->vmapping = vmap(obj->pages, page_count, 0, PAGE_KERNEL);
-	if (!obj->vmapping)
-		return -ENOMEM;
-	return 0;
+unlock:
+	mutex_unlock(&obj->vmapping_lock);
+	return ret;
 }
 
-void evdi_gem_vunmap(struct evdi_gem_object *obj)
+static void evdi_gem_vunmap(struct evdi_gem_object *obj)
 {
 	if (evdi_drm_gem_object_use_import_attach(&obj->base)) {
 #ifdef EVDI_HAVE_IOSYS_MAP
@@ -463,6 +481,7 @@ void evdi_gem_free_object(struct drm_gem_object *gem_obj)
 	if (gem_obj->dev->vma_offset_manager)
 		drm_gem_free_mmap_offset(gem_obj);
 	mutex_destroy(&obj->pages_lock);
+	mutex_destroy(&obj->vmapping_lock);
 	drm_gem_object_release(&obj->base);
 	kfree(obj);
 }

@@ -123,11 +123,10 @@ void evdi_cursor_set(struct evdi_cursor *cursor,
 	int err = 0;
 
 	evdi_cursor_lock(cursor);
-	if (obj && !obj->vmapping)
-		err = evdi_gem_vmap(obj);
-
-	if (err != 0) {
-		EVDI_ERROR("Failed to map cursor.\n");
+	if (obj)
+		err = evdi_gem_ensure_vmap(obj);
+	if (err) {
+		EVDI_ERROR("Failed to map cursor\n");
 		obj = NULL;
 	}
 

@@ -72,6 +72,7 @@ struct evdi_gem_object {
 	unsigned int pages_pin_count;
 	struct mutex pages_lock;
 	void *vmapping;
+	struct mutex vmapping_lock;
 #if defined(EVDI_HAVE_IOSYS_MAP) || defined(EVDI_HAVE_DMA_BUF_MAP)
 	bool vmap_is_iomem;
 #endif
@@ -130,8 +131,7 @@ evdi_prime_import_sg_table(struct drm_device *dev,
 			   struct dma_buf_attachment *attach,
 			   struct sg_table *sg);
 
-int evdi_gem_vmap(struct evdi_gem_object *obj);
-void evdi_gem_vunmap(struct evdi_gem_object *obj);
+int evdi_gem_ensure_vmap(struct evdi_gem_object *obj);
 int evdi_drm_gem_mmap(struct file *filp, struct vm_area_struct *vma);
 
 #ifdef EVDI_HAVE_VM_FAULT_T
