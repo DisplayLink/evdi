@@ -6,17 +6,30 @@ See the shell script `dkms_install.sh` and its `evdi_add_mod_options()` function
 
 In summary:
 
-  1. Add module options (nmost importantly `initial_device_count=` )
+  1. Configure module options such as `initial_device_count`
   2. Auto-load the module
 
 ## Module options
-Typically `/etc/modprobe.d/evdi.conf` will contain two lines, the second being generated and system-specific:
+
+The module defaults to `initial_device_count=0`. The installer sets the count
+to `4` when it creates `/etc/modprobe.d/evdi.conf`. It leaves an existing file
+unchanged. The optional `softdep` line depends on the system.
+
 ```
 options evdi initial_device_count=4
 softdep evdi pre: drm_kms_helper i915
 ```
-Note: `initial_device_count` this is workaround for XServer that builds static lists af attached gpu devices on startup and might crash when gpu device is added dynamically.
-Note: `softdep` option tells linux kernel to load evdi driver after primary gpu driver is loaded. This is to ensure that compositor will not attempt to use evdi driver as primary gpu.
+
+Some X servers enumerate GPUs only at startup and can crash if a GPU is added
+later. Preallocating four virtual DRM devices works around this. The `softdep`
+line asks modprobe to load the primary GPU driver before EVDI.
+
+If EVDI loads in the initramfs, the boot splash can see these devices before
+any monitor is attached. A connector can have an empty EDID until a client
+supplies monitor data and the connector is probed. Check the current setting
+in `/sys/module/evdi/parameters/initial_device_count` and the options included
+in the initramfs. Setting the count to `0` still allows devices to be created
+on demand but removes the X server workaround.
 
 ## Auto-loading the module
 The  `dkms_install.sh` adds the auto-load config in `/etc/modules-load.d/` when it exists. For hosts without systemd the convention for loading modules at start-up is via an entry in `/etc/modules`. `modules-load.d` usually has a symbolic link to this file.
