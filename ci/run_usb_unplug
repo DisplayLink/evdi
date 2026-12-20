@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+
+# Check USB removal in a disposable x86_64 guest. No host modules or devices.
+# Usage: ci/run_usb_unplug bzImage evdi.ko [uncompressed prerequisite .ko files in load order ...]
+# Requires a static BusyBox, GNU cpio, QEMU and a kernel with built-in USB xHCI,
+# sysfs, devtmpfs and module support. USB peripherals stand in for dock parents.
+# E.g. ci/run_usb_unplug /boot/vmlinuz-$ver module/evdi.ko ttm.ko drm_ttm_helper.ko
+set -euo pipefail
+kernel=${1:?supply a guest kernel image}
+module=${2:?supply the matching evdi.ko}
+shift 2
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/root"/{bin,sys,proc,dev}
+cp "${BUSYBOX:-$(command -v busybox)}" "$tmp/root/bin/busybox"
+cp "$module" "$tmp/root/evdi.ko"
+mkdir "$tmp/root/modules"
+for dep in "$@"; do
+    cp "$dep" "$tmp/root/modules/"
+    basename "$dep" >> "$tmp/root/deps"
+done
+
+cat > "$tmp/root/init" <<'GUEST'
+#!/bin/busybox sh
+set -eu
+export PATH=/bin
+/bin/busybox --install -s /bin
+trap 'echo "FAIL: USB removal at $stage"; poweroff -f' EXIT
+stage=setup
+: "${initial:?missing initial count from the guest kernel command line}"
+echo "Testing initial_device_count=$initial"
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+if [ -f /deps ]; then
+    while read -r dep; do insmod "/modules/$dep"; done < /deps
+fi
+
+wait_for() {
+    n=0
+    until "$@"; do
+        n=$((n + 1))
+        [ "$n" -lt 100 ] || return 1
+        sleep 0.05
+    done
+}
+count_is() { [ "$(cat /sys/devices/evdi/count)" = "$1" ]; }
+
+# Check both the platform entry and the card registered for that display.
+has_card() {
+    set -- "$platform/evdi.$1"/drm/card[0-9]*
+    [ -d "$1" ]
+}
+linked() {
+    has_card "$1" && [ -L "$platform/evdi.$1/device" ] &&
+        [ "$(readlink -f "$platform/evdi.$1/device")" = "$(readlink -f "$usb/$2")" ]
+}
+# Arguments are USB parent, expected remaining count and removed dynamic slot.
+unplug() {
+    echo 1 > "$usb/$1/remove"
+    if ! wait_for count_is "$2"; then
+        echo "Expected display count $2, found $(cat /sys/devices/evdi/count)"
+        exit 1
+    fi
+    if [ "$initial" = 1 ]; then
+        has_card 0
+    else
+        [ ! -e "$platform/evdi.0" ]
+    fi
+    [ ! -L "$platform/evdi.0/device" ]
+    [ ! -e "$platform/evdi.$3" ]
+}
+
+usb=/sys/bus/usb/devices
+platform=/sys/devices/platform
+wait_for test -f "$usb/1-1/remove"
+wait_for test -f "$usb/1-2/remove"
+insmod /evdi.ko initial_device_count="$initial"
+count_is "$initial"
+
+stage=attach
+for parent in 1-1 1-1 1-2; do
+    echo "usb:$parent" > /sys/devices/evdi/add
+done
+count_is 3
+linked 0 1-1
+linked 1 1-1
+linked 2 1-2
+
+# Only preallocated displays should survive the removal of their parent.
+stage=first-unplug
+unplug 1-1 "$((1 + initial))" 1
+linked 2 1-2
+
+# The surviving parent can reuse a detached display or an empty slot.
+stage=reuse
+echo usb:1-2 > /sys/devices/evdi/add
+count_is 2
+linked 0 1-2
+stage=second-unplug
+unplug 1-2 "$initial" 2
+trap - EXIT
+echo 'PASS: EVDI USB removal'
+poweroff -f
+GUEST
+chmod +x "$tmp/root/init"
+(cd "$tmp/root" && find . -print0 | cpio --null -o -H newc --quiet) > "$tmp/initramfs"
+for initial in 0 1; do
+    timeout 60 qemu-system-x86_64 -nodefaults -nic none -no-reboot -display none -serial stdio \
+        -m 512 -kernel "$kernel" -initrd "$tmp/initramfs" -append "console=ttyS0 panic=1 quiet initial=$initial" \
+        -device qemu-xhci,id=xhci -device usb-tablet,bus=xhci.0,port=1 \
+        -device usb-kbd,bus=xhci.0,port=2 | tee "$tmp/console"
+    grep -q '^PASS: EVDI USB removal' "$tmp/console"
+done
