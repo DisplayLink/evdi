@@ -11,6 +11,9 @@
 #include <kunit/test.h>
 #include <kunit/test-bug.h>
 #include <kunit/device.h>
+#include <linux/delay.h>
+#include <linux/i2c.h>
+#include <linux/workqueue.h>
 #include "evdi_drm_drv.h"
 #include "tests/evdi_test.h"
 #include "tests/evdi_fake_user_client.h"
@@ -120,9 +123,56 @@ static void test_evdi_painter_does_not_replay_mode_when_pipeline_was_torn_down(s
 	KUNIT_EXPECT_TRUE(test, evdi_painter_needs_full_modeset(evdi->painter));
 }
 
+struct disconnect_work {
+	struct work_struct work;
+	struct kunit *test;
+	struct drm_device *dev;
+};
+
+static void disconnect_work_func(struct work_struct *work)
+{
+	struct disconnect_work *disconnect = container_of(work, struct disconnect_work, work);
+
+	evdi_fake_user_client_disconnect(disconnect->test, disconnect->dev);
+}
+
+static void test_evdi_connector_reports_disconnect_while_i2c_bus_is_in_use(struct kunit *test)
+{
+	struct evdi_hotplug_test *data = to_evdi_hotplug_test(test->priv);
+	struct evdi_device *evdi = (struct evdi_device *)data->base.dev->dev_private;
+	struct disconnect_work disconnect = { .test = test, .dev = data->base.dev };
+	struct i2c_adapter *adapter;
+	enum drm_connector_status status;
+	int retries = 100;
+
+	KUNIT_ASSERT_EQ(test, evdi->conn->status, connector_status_connected);
+	KUNIT_ASSERT_NOT_NULL(test, evdi->i2c_adapter);
+	adapter = i2c_get_adapter(evdi->i2c_adapter->nr);
+	KUNIT_ASSERT_NOT_NULL(test, adapter);
+
+	/*
+	 * Disconnect on another thread, since it waits until this one releases
+	 * the adapter.
+	 */
+	INIT_WORK_ONSTACK(&disconnect.work, disconnect_work_func);
+	schedule_work(&disconnect.work);
+
+	do {
+		msleep(20);
+		status = READ_ONCE(evdi->conn->status);
+	} while (status == connector_status_connected && --retries);
+
+	i2c_put_adapter(adapter);
+	flush_work(&disconnect.work);
+	destroy_work_on_stack(&disconnect.work);
+
+	KUNIT_EXPECT_EQ(test, status, connector_status_disconnected);
+}
+
 static struct kunit_case evdi_test_cases[] = {
 	KUNIT_CASE(test_evdi_painter_replays_mode_on_reconnect_without_modeset),
 	KUNIT_CASE(test_evdi_painter_does_not_replay_mode_when_pipeline_was_torn_down),
+	KUNIT_CASE(test_evdi_connector_reports_disconnect_while_i2c_bus_is_in_use),
 	{}
 };
 

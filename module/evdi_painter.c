@@ -335,6 +335,13 @@ static void evdi_painter_add_event_to_pending_list(
 
 	spin_lock_irqsave(&painter->drm_device->event_lock, flags);
 
+	/* The client may have disconnected since the caller checked. */
+	if (!painter->drm_filp) {
+		spin_unlock_irqrestore(&painter->drm_device->event_lock, flags);
+		kfree(event);
+		return;
+	}
+
 	list = &painter->pending_events;
 	if (!list_empty(list)) {
 		last_event =
@@ -852,6 +859,8 @@ static void evdi_painter_events_cleanup(struct evdi_painter *painter)
 	unsigned long flags;
 
 	spin_lock_irqsave(&painter->drm_device->event_lock, flags);
+	/* Prevents new events from being queued. */
+	painter->drm_filp = NULL;
 	list_for_each_entry_safe(event, temp, &painter->pending_events, link) {
 		list_del(&event->link);
 		kfree(event);
@@ -898,19 +907,20 @@ static void evdi_add_i2c_adapter(struct evdi_device *evdi)
 	}
 }
 
-static void evdi_remove_i2c_adapter(struct evdi_device *evdi)
+static struct i2c_adapter *evdi_detach_i2c_adapter(struct evdi_device *evdi)
 {
-	if (evdi->i2c_adapter) {
+	struct i2c_adapter *adapter = evdi->i2c_adapter;
+
+	if (adapter) {
 		EVDI_INFO("(card%d) Removing i2c adapter bus number %d\n",
-			evdi->dev_index, evdi->i2c_adapter->nr);
+			evdi->dev_index, adapter->nr);
 
 		sysfs_remove_link(&evdi->conn->kdev->kobj, "ddc");
 
-		evdi_i2c_remove(evdi->i2c_adapter);
-
-		kfree(evdi->i2c_adapter);
 		evdi->i2c_adapter = NULL;
 	}
+
+	return adapter;
 }
 
 /*
@@ -1048,6 +1058,7 @@ static int evdi_painter_disconnect(struct evdi_device *evdi,
 	struct drm_file *file)
 {
 	struct evdi_painter *painter = evdi->painter;
+	struct i2c_adapter *i2c_adapter;
 	char buf[100];
 
 	EVDI_CHECKPT();
@@ -1068,6 +1079,7 @@ static int evdi_painter_disconnect(struct evdi_device *evdi,
 
 	evdi_log_process(buf, sizeof(buf));
 	EVDI_INFO("(card%d) Disconnected from %s\n", evdi->dev_index, buf);
+	evdi->cursor_events_enabled = false;
 	evdi_painter_events_cleanup(painter);
 
 	evdi_painter_send_vblank(painter);
@@ -1078,12 +1090,9 @@ static int evdi_painter_disconnect(struct evdi_device *evdi,
 	painter->ddcci_buffer = NULL;
 	painter->ddcci_buffer_length = 0;
 
-	evdi_remove_i2c_adapter(evdi);
-
-	painter->drm_filp = NULL;
+	i2c_adapter = evdi_detach_i2c_adapter(evdi);
 
 	painter->was_update_requested = false;
-	evdi->cursor_events_enabled = false;
 
 	painter_unlock(painter);
 
@@ -1091,6 +1100,17 @@ static int evdi_painter_disconnect(struct evdi_device *evdi,
 	complete(&painter->ddcci_response_received);
 
 	drm_helper_hpd_irq_event(evdi->ddev);
+
+	/*
+	 * This waits until nothing uses the bus. It must not hold the painter
+	 * lock, which an ongoing DDC/CI request may need to finish. It comes
+	 * after the hotplug event so that programs know to close the bus.
+	 */
+	if (i2c_adapter) {
+		evdi_i2c_remove(i2c_adapter);
+		kfree(i2c_adapter);
+	}
+
 	return 0;
 }
 
