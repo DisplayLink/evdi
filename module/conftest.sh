@@ -174,6 +174,12 @@ static void conftest(struct drm_crtc_funcs *c, struct drm_plane_funcs *p)
 }
 EOF
 
+# drm_connector_funcs lost .reset in 7.5 (use .atomic_create_state).
+compile_test EVDI_HAVE_CONNECTOR_FUNCS_RESET <<'EOF'
+#include <drm/drm_connector.h>
+static void conftest(struct drm_connector_funcs *f) { f->reset = (void *)0; }
+EOF
+
 # drm_mode_config_funcs lost its .output_poll_changed member in 6.12.
 compile_test EVDI_HAVE_OUTPUT_POLL_CHANGED <<'EOF'
 #include <drm/drm_mode_config.h>
