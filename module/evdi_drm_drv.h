@@ -36,17 +36,10 @@
 #include <drm/drm_rect.h>
 #include <drm/drm_gem.h>
 #include <drm/drm_framebuffer.h>
-#ifdef EVDI_HAVE_CLIENTS_DRM_FBDEV_HELPER_H
-#include <drm/clients/drm_fbdev_helper.h>
-#endif
-#ifdef EVDI_HAVE_DRM_FB_HELPER_H
-#include <drm/drm_fb_helper.h>
-#endif
 
 #include "evdi_debug.h"
 #include "tests/evdi_test.h"
 
-struct evdi_fbdev;
 struct evdi_painter;
 
 struct evdi_device {
@@ -59,7 +52,6 @@ struct evdi_device {
 	uint32_t pixel_area_limit;
 	uint32_t pixel_per_second_limit;
 
-	struct evdi_fbdev *fbdev;
 	struct evdi_painter *painter;
 	struct i2c_adapter *i2c_adapter;
 
