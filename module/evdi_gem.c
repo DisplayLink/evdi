@@ -203,6 +203,17 @@ int evdi_drm_gem_mmap(struct file *filp, struct vm_area_struct *vma)
 	vma->vm_flags |= VM_MIXEDMAP;
 #endif
 
+#if !defined(CONFIG_X86)
+	/*
+	 * drm_gem_mmap() makes this mapping write-combined, but the pages are
+	 * cleared, and read by evdi_gem_ensure_vmap(), through the cache. Only
+	 * x86 flushes them in evdi_gem_get_pages(). Elsewhere the cleared lines
+	 * can be written back over what userspace has drawn, seen as a broken
+	 * cursor. Use a cached mapping here as well, so that they all agree.
+	 */
+	vma->vm_page_prot = vm_get_page_prot(vma->vm_flags);
+#endif
+
 	return ret;
 }
 
